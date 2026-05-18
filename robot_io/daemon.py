@@ -36,6 +36,7 @@ from .paths import (
 
 SERIAL_TIMEOUT = 15.0  # seconds for any Arduino reply (HAND sweep can be slow)
 ARDUINO_BOOT_DELAY = 2.0  # seconds to wait for Arduino to reset after open
+PROBE_TIMEOUT = 3.0  # seconds per port during auto-detect scan
 
 
 class DaemonError(RuntimeError):
@@ -45,9 +46,9 @@ class DaemonError(RuntimeError):
 # ---------- serial wrapper ----------
 
 class Arduino:
-    def __init__(self, port: str, baud: int = 9600) -> None:
+    def __init__(self, port: str, baud: int = 9600, timeout: float = SERIAL_TIMEOUT) -> None:
         import serial
-        self._ser = serial.Serial(port, baud, timeout=SERIAL_TIMEOUT)
+        self._ser = serial.Serial(port, baud, timeout=timeout)
         self._lock = threading.Lock()
         time.sleep(ARDUINO_BOOT_DELAY)
         self._ser.reset_input_buffer()
@@ -122,6 +123,57 @@ def _handle(req: dict[str, Any], arduino: Arduino) -> dict[str, Any]:
     return {"ok": False, "error": f"unexpected_reply:{reply}"}
 
 
+# ---------- arduino discovery ----------
+
+def _probe_arduino(port: str, baud: int) -> "Arduino | None":
+    """Open a candidate port and verify it speaks our protocol by sending PING.
+    Returns an open Arduino on PONG; returns None on any failure.
+
+    Tolerates a stray `READY` reply: opening the port can trigger an
+    Arduino reset, and if the boot greeting arrives just after we drain
+    the input buffer it'll be sitting in the queue when we send PING.
+    In that case we just send PING again — boot only happens once."""
+    try:
+        ard = Arduino(port, baud=baud, timeout=PROBE_TIMEOUT)
+    except Exception as e:
+        _log(f"probe: open failed {port}: {e}")
+        return None
+    try:
+        for attempt in range(2):
+            reply = ard.send("PING")
+            if reply == "PONG":
+                _log(f"probe: PONG from {port}")
+                return ard
+            _log(f"probe: ignoring {reply!r} from {port} (attempt {attempt + 1})")
+    except Exception as e:
+        _log(f"probe: PING failed on {port}: {e}")
+    ard.close()
+    return None
+
+
+def _candidate_ports(configured: str | None) -> list[str]:
+    """Ordered list of serial ports to try. Configured port first (if present),
+    then USB-CDC serial devices typical for Arduino-style boards."""
+    seen: set[str] = set()
+    out: list[str] = []
+    if configured and Path(configured).exists():
+        out.append(configured); seen.add(configured)
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return out
+    for p in list_ports.comports():
+        dev = p.device
+        if dev in seen:
+            continue
+        name = dev.rsplit("/", 1)[-1].lower()
+        # macOS: cu.usbmodem* / cu.usbserial*   Linux: ttyACM* / ttyUSB*
+        if any(name.startswith(prefix) for prefix in
+               ("cu.usbmodem", "cu.usbserial", "ttyacm", "ttyusb")):
+            out.append(dev); seen.add(dev)
+    return out
+
+
 # ---------- daemon main ----------
 
 def run() -> int:
@@ -131,16 +183,26 @@ def run() -> int:
         return 1
 
     cfg = config.load()
-    port = cfg["serial"]["port"]
-    if not port:
-        print("robot-iod: no serial port configured. Run `robot-io config set-defaults`.", file=sys.stderr)
-        return 2
+    baud = int(cfg["serial"]["baud"])
+    candidates = _candidate_ports(cfg["serial"]["port"] or None)
+    if not candidates:
+        print("robot-iod: no serial ports detected. Plug in the Arduino.", file=sys.stderr)
+        return 3
 
-    # Open Arduino first; if it fails we shouldn't even claim the socket.
-    try:
-        arduino = Arduino(port, baud=int(cfg["serial"]["baud"]))
-    except Exception as e:
-        print(f"robot-iod: failed to open serial port {port}: {e}", file=sys.stderr)
+    arduino: "Arduino | None" = None
+    port: str | None = None
+    for cand in candidates:
+        arduino = _probe_arduino(cand, baud)
+        if arduino is not None:
+            port = cand
+            break
+    if arduino is None or port is None:
+        print(
+            "robot-iod: no Arduino responded to PING on any of: "
+            + ", ".join(candidates)
+            + ". Confirm chatbot_serial.ino is flashed.",
+            file=sys.stderr,
+        )
         return 3
 
     # Claim lock + socket.
@@ -235,8 +297,9 @@ def ensure_running() -> None:
         stdout=log_fh, stderr=log_fh,
         start_new_session=True,
     )
-    # Wait up to ~5s for socket to come up.
-    deadline = time.time() + 5.0
+    # Wait for socket to come up. Generous because the daemon may probe
+    # multiple candidate ports (each ~2s for the Arduino boot delay).
+    deadline = time.time() + 12.0
     while time.time() < deadline:
         if SOCKET_PATH.exists() and _ping_socket():
             return
