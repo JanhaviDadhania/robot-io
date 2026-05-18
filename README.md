@@ -24,10 +24,14 @@ The LCD and servo share one Arduino, and the Arduino serial port has exactly one
 ```bash
 git clone git@github.com:JanhaviDadhania/robot-io.git
 cd robot-io
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -e .
 ```
 
-After install, the `robot-io` command is available on your PATH. Verify with `robot-io --help`.
+After install, the `robot-io` command is available on your PATH (inside the venv). Verify with `robot-io --help`.
+
+On macOS with Homebrew Python, installing system-wide will fail with a PEP 668 "externally-managed-environment" error — the venv step above is what avoids that. If you'd rather have `robot-io` available globally without activating a venv, use `pipx install -e .` instead.
 
 PortAudio (used by `sounddevice`) needs to be installed at the OS level:
 - macOS: `brew install portaudio`
