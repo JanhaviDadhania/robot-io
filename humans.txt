@@ -1,0 +1,186 @@
+robot-io — setup guide for humans
+=================================
+
+Companion to llms.txt. llms.txt teaches an LLM how to USE the robot;
+this file tells a human how to BUILD the robot and get it ready.
+
+The robot has five organs. Two of them (face, hand) live on an Arduino
+UNO and need wiring. The other three (cam, mic, speaker) just use the
+laptop's built-in or USB devices — no wiring at all.
+
+  organ     | hardware                              | how it connects
+  ----------+---------------------------------------+----------------------------
+  face      | 16x2 I2C LCD module (PCF8574 backpack)| 4 wires to Arduino UNO
+  hand      | SG90 servo motor                      | 3 wires to Arduino UNO
+  cam       | USB webcam (or built-in FaceTime cam) | laptop USB / built-in
+  mic       | built-in mic or USB microphone        | laptop audio in
+  speaker   | built-in speakers or USB / 3.5mm out  | laptop audio out
+
+
+----------------------------------------------------------------------
+Parts you need
+----------------------------------------------------------------------
+
+  - 1x Arduino UNO (or compatible)
+  - 1x USB-B cable (UNO to laptop)
+  - 1x 16x2 LCD with I2C backpack (PCF8574)
+  - 1x SG90 servo motor
+  - 7x jumper wires (female-to-male works for both LCD and servo headers)
+  - Optionally: a breadboard, but you don't need one — both modules
+    have header pins that take jumpers directly. The Arduino's 5V and
+    GND pins each only feed one wire, so if you wire both LCD and servo
+    you'll need to share rails on a breadboard OR splice. Easiest path:
+    one mini breadboard with the UNO's 5V and GND broken out to a rail.
+
+
+----------------------------------------------------------------------
+Wiring 1 — LCD (the "face")
+----------------------------------------------------------------------
+
+The I2C backpack on the LCD has 4 pins: GND, VCC, SDA, SCL.
+
+  Arduino UNO  ->  LCD backpack
+  -----------------------------
+  GND          ->  GND
+  5V           ->  VCC
+  A4           ->  SDA
+  A5           ->  SCL
+
+Diagram: docs/lcd-wiring.png
+
+After power-up the backlight should glow. If you see the backlight but
+no characters, turn the small blue trimpot (contrast pot) on the back
+of the I2C module with a screwdriver until faint blocks appear, then
+back off slightly. The sketch will print "READY" on the top row when
+it boots, which is the easiest contrast target.
+
+
+----------------------------------------------------------------------
+Wiring 2 — Servo (the "hand")
+----------------------------------------------------------------------
+
+The SG90 has a 3-wire pigtail with a female header. Standard SG90
+colors: brown=GND, red=V+, orange=signal.
+
+  Arduino UNO  ->  SG90 servo
+  ----------------------------
+  GND          ->  brown  (GND)
+  5V           ->  red    (V+)
+  pin 9        ->  orange (signal)
+
+Notes:
+  - The UNO can power one SG90 from its 5V rail just fine. Don't try
+    to power two servos or a high-torque servo this way — buy a
+    separate 5V supply and tie grounds.
+  - On boot the sketch centers the servo to 90 degrees. If the horn
+    twitches and then sits still, wiring is good.
+
+
+----------------------------------------------------------------------
+Sharing the UNO's 5V and GND between LCD and servo
+----------------------------------------------------------------------
+
+The UNO has only one 5V pin and a few GND pins. To feed both the LCD
+VCC and the servo V+ from 5V, either:
+
+  (a) use a mini breadboard: jumper UNO 5V -> a power rail, then run
+      two wires off that rail (one to LCD VCC, one to servo V+).
+      Do the same for GND.
+
+  (b) gang two female ends together with a short pigtail. Less tidy.
+
+Either way works. The breadboard is more debuggable.
+
+
+----------------------------------------------------------------------
+Camera, mic, speaker — no wiring
+----------------------------------------------------------------------
+
+These three organs use the laptop's own devices. The CLI talks to them
+through the OS, not the Arduino.
+
+  - cam      uses OpenCV to open a camera by index. The laptop's
+             built-in FaceTime camera is usually index 0; a plugged-in
+             USB webcam shows up at index 1 or 2.
+             `robot-io cam list` probes indices 0..7.
+
+  - mic      uses sounddevice. Any input device the OS sees
+             (built-in mic, USB headset, USB mic) will appear in
+             `robot-io mic list`.
+
+  - speaker  uses sounddevice for output. Built-in speakers, headphones,
+             or USB output all work. `robot-io speaker list` shows them.
+
+The first time you run `robot-io cam snap` on macOS, the OS will pop a
+camera-permission prompt. Grant it and re-run. Same idea for the mic
+the first time you run `robot-io mic start`.
+
+
+----------------------------------------------------------------------
+Software setup
+----------------------------------------------------------------------
+
+One time, on the laptop:
+
+  brew install portaudio                    # macOS; Linux: apt install libportaudio2
+  cd robot-io
+  pip install -e .
+
+Flash the Arduino:
+
+  1. Open arduino/chatbot_serial/chatbot_serial.ino in the Arduino IDE.
+  2. Tools -> Manage Libraries -> install "LiquidCrystal I2C"
+     by Frank de Brabander.
+  3. Tools -> Board: Arduino UNO; Tools -> Port: pick the UNO's port.
+  4. Upload.
+  5. Open the Serial Monitor at 9600 baud. You should see "READY".
+  6. Close the Serial Monitor. (The port has exactly one owner; if
+     the monitor stays open, robot-iod can't claim it.)
+
+Pick default devices:
+
+  robot-io config set-defaults
+
+  This walks you through choosing the Arduino serial port, the camera
+  index, and the mic/speaker devices. Saved to
+  ~/.config/robot-io/config.toml. Re-run any time hardware changes.
+
+
+----------------------------------------------------------------------
+Smoke test — run after wiring and flashing
+----------------------------------------------------------------------
+
+  robot-io ping                                  # daemon auto-starts; expect OK
+  robot-io face clear
+  robot-io face text 0 0 "Hello robot-io"
+  robot-io hand 60
+  robot-io hand 120
+  robot-io hand 90
+  robot-io cam snap --out /tmp/snap.jpg && open /tmp/snap.jpg
+  robot-io mic start --out /tmp/hello.wav
+  # say something
+  robot-io mic stop
+  robot-io speaker play /tmp/hello.wav
+  robot-io daemon stop                           # optional, tidy shutdown
+
+
+----------------------------------------------------------------------
+Common gotchas
+----------------------------------------------------------------------
+
+  - Arduino IDE Serial Monitor open  -> daemon can't open the port.
+                                         Close the monitor.
+  - No characters on LCD, backlight on -> turn the contrast pot.
+  - LCD totally dark                  -> check 5V and GND first;
+                                         the I2C address may also be
+                                         0x27 vs 0x3F depending on the
+                                         backpack — the sketch tries
+                                         0x27 by default.
+  - Servo jitters but won't move      -> usually a loose signal wire
+                                         on pin 9, or shared GND
+                                         missing between UNO and servo.
+  - `cam list` finds nothing on macOS -> run `robot-io cam snap` once
+                                         to trigger the permission
+                                         prompt, grant, re-run.
+  - `already_recording` from mic      -> a previous `mic start` is
+                                         still going. Run `mic stop`.

@@ -1,0 +1,198 @@
+# robot-io — hardware abstraction CLI for a chatbot robot
+
+This file teaches an LLM (e.g. bismuth) how to use `robot-io`. Read it once,
+then call the CLI commands directly. The CLI is the entire interface; nothing
+in this app expects to be imported as a Python library.
+
+## What this app controls
+
+A small physical robot with five organs:
+
+- **face** — a 16-column by 2-row LCD with 8 user-definable 5×8-pixel custom
+  characters. Anything you can draw fits in this grid. The display physically
+  retains whatever was last drawn until you clear or overwrite it.
+- **hand** — a single servo motor, range 0–180°. 90° = center. Composes any
+  gesture (waves, points, droops) by issuing multiple `hand` commands.
+- **cam** — a USB webcam. Reads a still image to disk on request.
+- **mic** — laptop microphone (or any selected input device). Records audio
+  to a .wav file between `mic start` and `mic stop`. Hard-capped at 180s.
+- **speaker** — laptop output (or any selected device). Plays a .wav/.mp3/
+  .flac file synchronously.
+
+There are no high-level abstractions like "be happy" or "wave hello". You
+compose those out of primitives. That's deliberate — the robot's behavior is
+your job, not the hardware abstraction's.
+
+## Command reference
+
+### Face (LCD)
+
+The LCD has 2 rows × 16 columns = 32 cells. Each cell shows either an ASCII
+character or one of 8 custom characters (slot 0–7) that you've defined.
+A custom character is a 5×8 pixel bitmap encoded as 8 bytes, one per row.
+Only the low 5 bits of each byte matter (the LCD is 5 pixels wide).
+
+```
+robot-io face clear
+    Wipe the display.
+
+robot-io face text <row> <col> "<text>"
+    Write ASCII text starting at (row, col). row=0 is top row.
+    Example: robot-io face text 0 0 "Hello"
+
+robot-io face char <slot> <8 hex bytes>
+    Define a custom character in one of 8 slots.
+    Each byte represents one of 8 rows; bit 4 is the leftmost pixel.
+    Two accepted forms:
+        robot-io face char 0 00 0E 11 1F 1F 11 11 00
+        robot-io face char 0 000E111F1F111100
+    Defining a slot does NOT draw it — use `face put` to place it.
+
+robot-io face put <row> <col> <slot>
+    Place a previously-defined custom char at (row, col).
+
+robot-io face backlight on|off
+    Turn the LCD backlight on or off.
+```
+
+#### Encoding a bitmap
+
+A heart shape:
+```
+row 0: . . . . .   →  00000  →  0x00
+row 1: . X . X .   →  01010  →  0x0A
+row 2: X X X X X   →  11111  →  0x1F
+row 3: X X X X X   →  11111  →  0x1F
+row 4: . X X X .   →  01110  →  0x0E
+row 5: . . X . .   →  00100  →  0x04
+row 6: . . . . .   →  00000  →  0x00
+row 7: . . . . .   →  00000  →  0x00
+```
+Command: `robot-io face char 0 00 0A 1F 1F 0E 04 00 00`
+
+### Hand (servo)
+
+```
+robot-io hand <angle> [--speed N]
+    Move the servo to <angle> degrees (0-180). 90 is center.
+    --speed is delay-ms per degree (1=fastest, 50=slowest). Default 12.
+    The command BLOCKS until the move completes (smooth sweep).
+```
+
+To wave: alternate angles a few times.
+```
+robot-io hand 120
+robot-io hand 60
+robot-io hand 120
+robot-io hand 90
+```
+
+### Camera
+
+```
+robot-io cam list
+    Probe camera indices 0..7 and print which ones work.
+
+robot-io cam snap [--device N] [--out file.jpg]
+    Grab one frame. Defaults: device from config, out=snap.jpg.
+    Prints the path of the saved image to stdout.
+```
+
+### Microphone
+
+```
+robot-io mic list
+    List input-capable audio devices.
+
+robot-io mic start [--device N] [--out file.wav]
+    Spawn a background recorder. Prints the output path.
+    Default out: ~/.robot-io/last.wav.
+    HARD CAP: recorder self-terminates after 180 seconds.
+    Errors if a recording is already in progress.
+
+robot-io mic stop
+    Stop the running recorder. Prints the finalized .wav path.
+    Errors if no recording is in progress.
+```
+
+### Speaker
+
+```
+robot-io speaker list
+    List output-capable audio devices.
+
+robot-io speaker play <file> [--device N]
+    Play an audio file (.wav, .mp3, .flac, ...). Blocks until done.
+```
+
+### Meta
+
+```
+robot-io ping
+    Round-trip the daemon and Arduino. Returns 0 if both alive.
+
+robot-io daemon status
+    Print daemon info as JSON (running, pid, serial port).
+
+robot-io daemon start | stop
+    Manual daemon lifecycle. Usually auto-managed.
+
+robot-io config set-defaults
+    Interactive picker for default devices and serial port.
+    Saves to ~/.config/robot-io/config.toml.
+```
+
+## Hardware constraints to remember
+
+- **Only 8 custom chars at any time.** A complex face that needs 8 slots
+  uses them all; to change the face you have to redefine slots and re-place.
+- **Servo moves block.** A full 0→180 sweep at default speed takes ~2 seconds.
+- **LCD has no buffer.** Whatever you draw stays on screen physically until
+  overwritten. You manage what's currently displayed.
+- **Mic recording is exclusive.** Only one recording at a time.
+- **Daemon is required for `face`, `hand`, `ping`** — the Arduino serial port
+  has exactly one owner. The daemon auto-starts on first use. `cam`, `mic`,
+  and `speaker` do NOT need the daemon.
+
+## Composing gestures — examples
+
+### Wave hello
+```
+robot-io face clear
+robot-io face text 0 4 "Hi there!"
+robot-io hand 120
+robot-io hand 60
+robot-io hand 120
+robot-io hand 90
+```
+
+### Listen for a voice command, with chunked transcription
+Bismuth does its own STT. The CLI just records chunks:
+```
+while not stop_word_heard:
+    robot-io mic start --out chunk_N.wav
+    sleep 5
+    robot-io mic stop
+    transcript = transcribe("chunk_N.wav")
+    if "over and out" in transcript.lower():
+        stop_word_heard = True
+```
+
+### Show a number, then a heart
+```
+robot-io face clear
+robot-io face text 0 7 "8"
+sleep 1
+robot-io face clear
+robot-io face char 0 00 0A 1F 1F 0E 04 00 00
+robot-io face put 0 7 0
+```
+
+## Exit codes
+
+- `0` — success.
+- `1` — runtime error (hardware failed, daemon down, file missing, etc.).
+- `2` — argument error.
+
+Stderr carries the error message. Stdout carries the result (e.g. saved file
+path) when there is one.

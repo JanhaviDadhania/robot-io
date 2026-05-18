@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robot-io"
+version = "0.1.0"
+description = "CLI hardware abstraction for a chatbot robot (LCD face, servo hand, camera, mic, speaker)."
+requires-python = ">=3.11"
+dependencies = [
+    "pyserial>=3.5",
+    "opencv-python>=4.8",
+    "sounddevice>=0.4.6",
+    "numpy>=1.24",
+    "soundfile>=0.12",
+]
+
+[project.scripts]
+robot-io = "robot_io.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["robot_io*"]
