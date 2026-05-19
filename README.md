@@ -1,5 +1,9 @@
 # robot-io
 
+body for Bismuth
+<img width="1200" height="1600" alt="bismuth-body" src="https://github.com/user-attachments/assets/06bf36bb-40a7-4601-a4c8-71d0c809d606" />
+
+
 A CLI hardware abstraction for a small chatbot robot. One command, several subcommands, one job each: drive an LCD face, a servo hand, a webcam, a microphone, and a speaker.
 
 Designed to be consumed by an LLM agent (bismuth) that learns the CLI from `llms.txt`. Also fine to drive by hand for testing.
