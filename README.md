@@ -57,7 +57,9 @@ PortAudio (used by `sounddevice`) needs to be installed at the OS level:
 robot-io config set-defaults
 ```
 
-Pick the Arduino serial port (e.g. `/dev/tty.usbmodem14201`), the default camera index, and default mic/speaker devices. Saves to `~/.config/robot-io/config.toml`.
+Pick the default camera index and default mic/speaker devices. Saves to `~/.config/robot-io/config.toml`.
+
+The serial port for the Arduino is **auto-detected** on each daemon start — it scans `/dev/cu.usbmodem*` (macOS) and `/dev/ttyACM*` / `/dev/ttyUSB*` (Linux), opens each, and uses whichever one replies `PONG` to a `PING`. So if macOS reshuffles your `cu.usbmodemNNN` suffix after a reboot, nothing breaks. You can still pin a port in config as a hint (it's tried first), but it's not required.
 
 ## Manual smoke test
 
@@ -99,10 +101,16 @@ robot-io daemon stop
 
 ## Troubleshooting
 
-- **`error: no_serial_port` or `error: daemon_did_not_start`** — run `robot-io config set-defaults` and pick a serial port.
-- **`ERR arduino_timeout`** — the Arduino didn't reply. Confirm the sketch was flashed (sketch sends `READY` on boot) and the right port is configured.
+- **`daemon_did_not_start`** — this almost always means no Arduino was found, not a daemon-spawn problem. The daemon scans USB-CDC ports and PINGs each one; if nothing replies `PONG`, it bails. Check, in order:
+    1. Arduino USB cable is plugged in (data-capable cable, not charge-only) and the board enumerates: `ls /dev/cu.usbmodem*` should show something.
+    2. Nothing else is holding the port: `lsof /dev/cu.usbmodem*`. If the harness/agent or a stuck `avrdude` is there, kill it.
+    3. The `chatbot_serial.ino` sketch is actually flashed. Open Serial Monitor at 9600 baud and press reset — you should see `READY`. If you see nothing, re-upload the sketch.
+    4. Check `~/.robot-io/daemon.log` for the `probe:` lines — they say which ports were tried and why each failed.
+- **`ERR arduino_timeout` mid-session** — the Arduino stopped replying after a successful start. Unplug + replug the USB cable, then `robot-io ping`.
+- **Need to re-flash the sketch** — stop everything first, otherwise the daemon holds the serial port and avrdude can't open it: `pkill -f harness.py; pkill -f robot_io.daemon; rm -f ~/.robot-io/daemon.lock ~/.robot-io/sock`. Then upload from the Arduino IDE.
 - **`error: already_recording`** — `mic start` was called while one was active. Run `mic stop` first.
 - **`cam list` finds nothing** — the macOS camera permission might not be granted yet. Run `robot-io cam snap` once to trigger the prompt, then grant.
+- **Multiple Arduinos plugged in** — auto-detect picks the first one that responds with `PONG`. To pin a specific board, set its port in `~/.config/robot-io/config.toml` (`[serial] port = "..."`); the configured port is always tried first.
 
 ## Layout
 
